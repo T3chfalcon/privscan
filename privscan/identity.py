@@ -327,7 +327,9 @@ class IdentityResolver:
             verdict = CnameVerdict(
                 host=host,
                 chain=chain,
-                cloaked=bool(foreign),
+                # A CNAME to another domain is normal hosting (the company's own other domain,
+                # a CDN). It is *cloaking* only when the chain ends at a known tracking provider.
+                cloaked=bool(foreign) and tracker is not None,
                 target_site=site_of(foreign[-1]) if foreign else None,
                 tracker_match=tracker,
                 method="dns",

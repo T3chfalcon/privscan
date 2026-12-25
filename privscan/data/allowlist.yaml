@@ -3,6 +3,19 @@
 # whose target matches an entry here are suppressed. PII-leak and over-fetch detectors are
 # never suppressed by this list: leaking PII to an allowlisted host is still a leak.
 hosts:
+  # consent-management platforms: recording a consent choice is strictly necessary
+  - privacy-center.org
+  - "*.privacy-center.org"   # Didomi
+  - "*.didomi.io"
+  - cdn.cookielaw.org         # OneTrust
+  - geolocation.onetrust.com
+  - "*.onetrust.com"
+  - "*.cookiebot.com"         # Cookiebot
+  - "*.usercentrics.eu"       # Usercentrics
+  - cmp.osano.com             # Osano
+  - "*.iubenda.com"
+  - "*.cookieyes.com"
+  # bot protection / payments / fonts / CDNs
   - challenges.cloudflare.com
   - "*.hcaptcha.com"
   - hcaptcha.com

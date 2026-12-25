@@ -35,6 +35,7 @@ REPLAY = "replay-cloud.io"
 SCROLL = "scrollmetrics.io"
 FONTS = "webfont-cdn.net"
 FORMLAB = "formlab.localhost"
+CHALLENGED = "walled.localhost"     # serves a bot-challenge interstitial (Cloudflare-style)
 APP = "acme-app.localhost"          # authenticated app (login + session cookie)
 APP_TRACKER = "insights-pixel.io"   # third party that receives post-login PII
 APP_SESSION = "sess-7Hq2Lk9Vx4Rm8Tz1Pc6Nw3Yb"
@@ -99,6 +100,10 @@ ROUTES: dict[tuple[str, str], Route] = {
     (FORMLAB, "/"): Route(f"{FORMLAB}/index.html", HTML),
     **{(FORMLAB, p): Route(None, "text/plain", status=204, body=b"") for p in FORMLAB_POSTS},
     (ADS, "/collect"): Route(None, "text/plain", status=204, body=b""),
+    (CHALLENGED, "/"): Route(None, HTML, status=403, body=(
+        b"<!doctype html><html><head><title>Just a moment...</title></head><body>"
+        b"<div id='challenge'>Checking if the site connection is secure</div>"
+        b"<script src='/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1'></script></body></html>")),
     (APP_TRACKER, "/track"): Route(None, "image/gif", body=GIF_1X1),
     (FONTS, "/f.woff2"): Route(None, "font/woff2", body=b"wOF2\x00\x01\x00\x00privscan-fixture-font"),
     (CLEAN, "/static/chart.js"): Route(f"{CLEAN}/static/chart.js", "application/javascript"),

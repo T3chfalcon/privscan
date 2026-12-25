@@ -332,3 +332,53 @@ def test_email_in_first_party_api_url_is_low_but_page_url_is_medium() -> None:
     by_rtype = {f.evidence.items[0].data["resource_type"]: f for f in _pii_findings([logo, page])}
     assert by_rtype["image"].severity == Severity.LOW and "subresource" in by_rtype["image"].rationale
     assert by_rtype["document"].severity == Severity.MEDIUM
+
+
+# ------------------------------------------------------------------ 10. Doctolib: CDN CNAMEs, CMP endpoints, bot challenges
+
+
+def test_cname_to_own_or_cdn_domain_is_not_cloaking() -> None:
+    from tests.test_units import FakeResolver
+    ident = IdentityResolver("https://www.shop.com/", resolver=FakeResolver({
+        "assets.shop.com": ["rs-static.shop-cdn-group.com"],      # company's other domain / CDN
+        "metrics.shop.com": ["shop.com.eulerian.net"],              # known CNAME tracker
+    }), cname_tracker_suffixes=("eulerian.net",))
+    assert ident.classify("assets.shop.com") == Party.FIRST
+    assert ident.classify("metrics.shop.com") == Party.CLOAKED
+
+
+def test_consent_platform_endpoints_are_allowlisted() -> None:
+    k = Knowledge.load()
+    for url in ("https://api.privacy-center.org/v1/events", "https://cdn.cookielaw.org/consent/x.json",
+                "https://consentcdn.cookiebot.com/x"):
+        assert k.is_allowlisted_url(url), url
+    assert not k.is_allowlisted_url("https://metrics-collector.net/collect")
+
+
+@pytest.mark.parametrize("status,html,expected", [
+    (403, "<html><head><title>Just a moment...</title>", True),
+    (200, "<html><head><title>Attention Required! | Cloudflare</title>", True),
+    (403, "<html><head><title>x</title><script src='/cdn-cgi/challenge-platform/h/b/x'></script>", True),
+    (403, "<html><script src='https://geo.captcha-delivery.com/captcha/'></script>", True),
+    (200, "<html><head><title>Doctolib : Prenez rendez-vous</title><script>window.captchaKey='x'</script>", False),
+    (200, "<html><head><title>Login</title><div class='cf-turnstile'></div>", False),  # widget on a normal page
+])
+def test_bot_challenge_detection(status: int, html: str, expected: bool) -> None:
+    from privscan.engine import looks_like_bot_challenge
+    assert looks_like_bot_challenge(status, html) is expected
+
+
+def test_scan_stops_cleanly_on_bot_challenge(server) -> None:
+    import asyncio as _asyncio
+    from privscan.engine import ScanEngine
+    from privscan.matrix import ACTIVE, BASELINE
+    from tests.conftest import settings_for
+    from tests.fixtures.server import CHALLENGED
+    mark = len(server.hits)
+    s = settings_for(server.url(CHALLENGED), idle_wait_ms=300, max_pages=3)
+    cap = _asyncio.run(ScanEngine(s, IdentityResolver(s.url)).run([BASELINE, ACTIVE], run_crawl=True))
+    assert list(cap.phases) == ["baseline"], "nothing may run after a challenge"
+    assert any("bot challenge" in e and "does not bypass" in e for e in cap.phases["baseline"].errors)
+    hits = [p for h, _, p in server.hits[mark:] if h == CHALLENGED]
+    assert hits.count("/") == 1, hits  # one navigation, no retries, no further contexts or crawl
+    assert all(p == "/" or p.startswith("/cdn-cgi/") for p in hits), hits  # only the interstitial's own assets

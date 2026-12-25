@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import fnmatch
 import logging
 import time
@@ -488,10 +489,30 @@ def _install_closed_target_filter() -> None:
     loop.set_exception_handler(handler)
 
 
+CHALLENGE_TITLE_RE = re.compile(
+    r"<title>\s*(?:just a moment|attention required|checking your (?:browser|request)|access denied|"
+    r"verify(?:ing)? you are (?:a )?human|security check|please wait|ddos-guard|pardon our interruption)",
+    re.I)
+CHALLENGE_BODY_RE = re.compile(
+    r"cf-challenge|challenge-platform/h/|cf-turnstile|captcha-delivery\.com|geo\.captcha-delivery|"
+    r"px-captcha|_Incapsula_Resource|perimeterx|ddos-guard", re.I)
+
+
+def looks_like_bot_challenge(status: int | None, html: str) -> bool:
+    """A bot-protection interstitial rather than the site (Cloudflare, DataDome, PerimeterX,
+    Imperva, DDoS-Guard). Requires a challenge title, or a blocking status plus a challenge
+    marker, so ordinary pages that merely load a CAPTCHA widget are not affected."""
+    head = html[:20_000]
+    if CHALLENGE_TITLE_RE.search(head):
+        return True
+    return status in (401, 403, 429, 503) and bool(CHALLENGE_BODY_RE.search(head))
+
+
 class ScanEngine:
     def __init__(self, settings: ScanSettings, identity: IdentityResolver, progress: ProgressFn | None = None,
                  program: ProgramSpec | None = None, auth: AuthState | None = None) -> None:
         self.progress = progress
+        self.challenged = False
         self.s = settings
         self.identity = identity
         self.program = program
@@ -588,6 +609,14 @@ class ScanEngine:
         await wait_quiet(page, rec, self.s.settle_ms, self.s)
         rec.current_page_url = page.url
         await rec.snapshot_document(page, url, response)
+        doc = rec.documents[-1] if rec.documents else None
+        if doc is not None and looks_like_bot_challenge(doc.status, doc.html):
+            # privscan never tries to get past bot protection: record it and stop the scan.
+            self.challenged = True
+            rec.errors.append(f"[{rec.phase.value}] bot challenge served for {url} (HTTP {doc.status}); "
+                              "scan stopped - privscan does not bypass bot protection")
+            self._emit("challenge", phase=rec.phase.value, url=url)
+            return False
         return True
 
     # ---------------------------------------------------------------- scope
@@ -671,6 +700,8 @@ class ScanEngine:
             while queue and visited < self.s.max_pages:
                 url = queue.popleft()
                 if not await self._visit(page, url, rec):
+                    if self.challenged:
+                        break  # bot challenge: stop crawling entirely
                     continue
                 visited += 1
                 await rec.snapshot_storage(ctx, page)
@@ -710,7 +741,9 @@ class ScanEngine:
                                 f"{doc.url}. Capture a fresh one with: privscan auth-capture <login-url> --out auth.json")
                     if spec.phase == Phase.REJECT:
                         reject_state = state
-                if run_crawl and self.s.max_pages > 1:
+                    if self.challenged:
+                        break  # keep what was captured before the challenge; run nothing further
+                if run_crawl and self.s.max_pages > 1 and not self.challenged:
                     self._emit("context_start", phase="crawl", description=CRAWL_SPEC.description, index=total, total=total)
                     crawl = await self.run_crawl(browser, reject_state or (self.auth.state if self.auth else None))
                     capture.phases[Phase.CRAWL.value] = crawl
