@@ -125,6 +125,18 @@ def categorize(f: Finding) -> str:
 class ProgramScope(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
+    @field_validator("in_", "out")
+    @classmethod
+    def _unambiguous(cls, v: list[str]) -> list[str]:
+        # Patterns without "/" are host globs; a wildcard pattern with neither "." nor "/" (e.g.
+        # "*appointment*") can never match a host and was almost certainly meant as a URL glob.
+        for pat in v:
+            p = pat.strip()
+            if "*" in p and "/" not in p and "." not in p:
+                raise ValueError(f"ambiguous scope pattern {pat!r}: host globs need a dot (e.g. '*.example.com'); "
+                                 f"for a URL path use a slash, e.g. '*/{p.strip('*')}*'")
+        return v
+
     in_: list[str] = Field(alias="in", min_length=1)  # required: an empty scope would refuse every target
     out: list[str] = Field(default_factory=list)
 

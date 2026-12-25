@@ -308,3 +308,11 @@ def test_auth_capture_command(server: FixtureServer, tmp_path: Path) -> None:
     assert stat.S_IMODE(os.stat(out).st_mode) == 0o600
     assert runner.invoke(app, args).exit_code == 2  # refuses to overwrite without --force
     load_storage_state(out, server.url(APP, "/dashboard"))  # captured file is directly usable
+
+
+def test_ambiguous_scope_pattern_rejected() -> None:
+    with pytest.raises(ValueError, match="ambiguous scope pattern"):
+        ProgramSpec(name="x", scope={"in": ["example.com"], "out": ["*appointment*"]})
+    spec = ProgramSpec(name="x", scope={"in": ["*.example.com"], "out": ["*/*appointment*"]})
+    assert not spec.in_scope("https://app.example.com/appointments/new")
+    assert spec.in_scope("https://app.example.com/signup")
