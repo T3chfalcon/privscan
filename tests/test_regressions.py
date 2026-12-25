@@ -193,3 +193,95 @@ def test_raw_exports_require_allow_raw(raw_reports: Path, deep_scan, fmt: str) -
         assert view["served_redacted"] is False and canary in json.dumps(view)
     with TestClient(create_app(raw_reports, ui_dir=None, allow_raw=True, trusted_hosts={"testserver"})) as c:
         assert c.get(f"/api/reports/deep-raw/export/{fmt}?redact=false").status_code == 200
+
+
+# ------------------------------------------------------------------ 6. own-session tokens are not over-fetch
+
+
+def _json_event(i: int, url: str, method: str, body: dict | None = None, headers: dict | None = None, post: str | None = None):
+    from privscan.identity import host_of, site_of
+    from privscan.models import NetworkEvent
+    return NetworkEvent(id=f"baseline-{i:05d}", phase=Phase.BASELINE, page_url="https://app.example-svc.com/login", url=url,
+                        method=method, resource_type="fetch", ts_ms=float(i * 10), party=Party.FIRST,
+                        site=site_of(host_of(url)), host=host_of(url), status=200, mime_type="application/json",
+                        response_body=json.dumps(body) if body is not None else None,
+                        request_headers=headers or {}, post_data=post)
+
+
+def _overfetch(events: list) -> list[Finding]:
+    from privscan.detectors.response_overfetch import ResponseOverfetchDetector
+    from privscan.models import PhaseCapture, ScanCapture
+    cap = ScanCapture(target_url="https://app.example-svc.com/", first_party_sites=["example-svc.com"],
+                      phases={"baseline": PhaseCapture(phase=Phase.BASELINE, started_epoch_ms=0, network=events)})
+    return ResponseOverfetchDetector().run(DetectorContext.build(cap, IdentityResolver(cap.target_url), Knowledge.load()))
+
+
+TOKEN = "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8s9T0u1V2w3X4"
+
+
+def test_session_issuance_response_is_not_overfetch() -> None:
+    # Proton-style anonymous session creation: POST /api/auth/v4/sessions returns the caller's own tokens
+    issued = _json_event(1, "https://app.example-svc.com/api/auth/v4/sessions", "POST",
+                         {"AccessToken": TOKEN, "RefreshToken": "r" + TOKEN[:31], "UID": "u1"})
+    assert _overfetch([issued]) == []
+
+
+def test_token_reused_by_client_is_not_overfetch() -> None:
+    resp = _json_event(1, "https://app.example-svc.com/api/bootstrap", "GET", {"accessToken": TOKEN})
+    use = _json_event(2, "https://app.example-svc.com/api/me", "GET", headers={"authorization": f"Bearer {TOKEN}"})
+    assert _overfetch([resp, use]) == []
+
+
+def test_foreign_secret_and_pii_still_reported() -> None:
+    # a GET that hands out a secret the client never uses, plus other users' emails: real over-fetch
+    leak = _json_event(1, "https://app.example-svc.com/api/team", "GET",
+                       {"apiKey": TOKEN, "members": [{"email": "ana.lima84@inboxmail.net"}, {"email": "rk.dev@postbox-mail.com"}]})
+    found = _overfetch([leak])
+    assert found and {"secret", "email"} <= set(found[0].tags)
+    # even on an issuing endpoint, personal data of others is still reported
+    issued_with_pii = _json_event(2, "https://app.example-svc.com/api/auth/sessions", "POST",
+                                  {"AccessToken": TOKEN, "admins": [{"email": "ana.lima84@inboxmail.net"}]})
+    found = _overfetch([issued_with_pii])
+    assert found and "email" in found[0].tags and "secret" not in found[0].tags
+
+
+# ------------------------------------------------------------------ 7. authenticated scans: Proton-style regressions
+
+
+def test_identity_provider_bounce_is_detected_as_expired_session() -> None:
+    from privscan.auth import looks_like_login
+    bounce = "https://account.example-svc.com/authorize?app=mail&state=abc&reason=session-expired"
+    assert looks_like_login(bounce, "https://mail.example-svc.com/u/0/inbox", [])
+    assert looks_like_login("https://app.example-svc.com/inbox?reason=login_required", "https://app.example-svc.com/inbox", [])
+    assert not looks_like_login("https://mail.example-svc.com/u/0/inbox", "https://mail.example-svc.com/u/0/inbox", [])
+
+
+def test_session_masking_skips_generic_values() -> None:
+    from privscan.auth import _collect_secrets
+    state = {"cookies": [{"name": "Domain", "value": "proton.me"}, {"name": "Theme", "value": "dark-mode-1"},
+                         {"name": "AUTH-x", "value": "kq83nfB2xP0aZ7vLmT4cR9wQ"}, {"name": "flag", "value": "true"}],
+             "origins": [{"origin": "https://a.example-svc.com",
+                          "localStorage": [{"name": "u", "value": "https://a.example-svc.com/u/0"}]}]}
+    assert _collect_secrets(state) == ["kq83nfB2xP0aZ7vLmT4cR9wQ"]
+
+
+def test_authenticated_owner_data_is_not_overfetch() -> None:
+    from privscan.detectors.response_overfetch import ResponseOverfetchDetector
+    from privscan.models import PhaseCapture, ScanCapture
+    own = _json_event(1, "https://app.example-svc.com/api/core/v4/users", "GET",
+                      {"User": {"Email": "owner.tester@acmeteam-mail.net",
+                                "Keys": [{"PrivateKey": "-----BEGIN PGP PRIVATE KEY BLOCK-----" + TOKEN * 3}]}})
+    contacts = _json_event(2, "https://app.example-svc.com/api/contacts", "GET",
+                           {"Contacts": [{"Email": "ana.lima84@inboxmail.net"}, {"Email": "rk.dev@postbox-mail.com"}]})
+
+    def run(authenticated: bool) -> list[Finding]:
+        cap = ScanCapture(target_url="https://app.example-svc.com/", first_party_sites=["example-svc.com"], authenticated=authenticated,
+                          phases={"baseline": PhaseCapture(phase=Phase.BASELINE, started_epoch_ms=0, network=[own, contacts])})
+        return ResponseOverfetchDetector().run(DetectorContext.build(cap, IdentityResolver(cap.target_url), Knowledge.load()))
+
+    unauth = run(False)
+    assert len(unauth) == 2  # unauthenticated visitor receiving these would be real over-fetch
+    authed = run(True)
+    assert [f.target.rsplit("/", 1)[-1] for f in authed] == ["contacts"]  # owner's own profile/keys dropped
+    assert authed[0].confidence == Confidence.MEDIUM  # several emails while logged in: needs a 2nd account to prove
+    assert "secret" not in authed[0].tags

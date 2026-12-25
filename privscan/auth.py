@@ -19,7 +19,11 @@ from typing import Any
 
 from .identity import host_of, site_of
 
-LOGIN_URL_RE = re.compile(r"/(log-?in|sign-?in|signin|auth(?:enticate)?|sso|session/new|users/sign_in|account/login)(?:[/?#.]|$)", re.I)
+LOGIN_URL_RE = re.compile(
+    r"/(log-?in|sign-?in|signin|auth(?:enticate)?|authorize|oauth2?/authorize|sso|session/new|users/sign_in|account/login)"
+    r"(?:[/?#.]|$)", re.I)
+#: query hints that an app bounced an expired/invalid session to its identity provider
+SESSION_BOUNCE_RE = re.compile(r"[?&](?:reason|error)=(?:session[-_]?expired|expired|login[-_]?required|unauthori[sz]ed|reauth\w*)", re.I)
 
 #: GET links that change or end the session/account; never crawled while authenticated.
 AUTH_DENY = (
@@ -28,7 +32,9 @@ AUTH_DENY = (
     "*disable*", "*/billing*", "*/payment*", "*/checkout*", "*/subscription*", "*/close*", "*/leave*",
     "*/transfer*", "*/reset*", "*/2fa*", "*/mfa*", "*/password*", "*/api-keys/new*", "*/tokens/new*",
 )
-MIN_SECRET_LEN = 6
+MIN_SECRET_LEN = 12        # shorter stored values are UI state, not credentials
+MIN_SECRET_ENTROPY = 3.0
+_NOT_SECRET_RE = re.compile(r"^(?:[a-z0-9-]+\.)+[a-z]{2,}$|^https?://|^(?:true|false|null|undefined|\d+(?:\.\d+)?)$", re.I)
 
 
 class AuthError(ValueError):
@@ -47,16 +53,25 @@ class AuthState:
         return len(self.state.get("cookies") or [])
 
 
+def _is_secret_value(v: str) -> bool:
+    """Credential-looking values only: masking a domain such as 'proton.me' everywhere would
+    corrupt every URL in the report."""
+    from .pii import shannon_entropy
+
+    v = v.strip()
+    return len(v) >= MIN_SECRET_LEN and not _NOT_SECRET_RE.match(v) and shannon_entropy(v) >= MIN_SECRET_ENTROPY
+
+
 def _collect_secrets(state: dict[str, Any]) -> list[str]:
     out: list[str] = []
     for c in state.get("cookies") or []:
         v = str(c.get("value") or "")
-        if len(v) >= MIN_SECRET_LEN:
+        if _is_secret_value(v):
             out.append(v)
     for origin in state.get("origins") or []:
         for item in origin.get("localStorage") or []:
             v = str(item.get("value") or "")
-            if len(v) >= MIN_SECRET_LEN and not v.strip().lower() in ("true", "false", "null"):
+            if _is_secret_value(v):
                 out.append(v)
     # longest first so overlapping values are replaced whole
     return sorted(set(out), key=len, reverse=True)
@@ -95,6 +110,11 @@ def looks_like_login(final_url: str, requested_url: str, inputs: list[dict[str, 
     final_path, requested_path = final_url.split("?", 1)[0], requested_url.split("?", 1)[0]
     if LOGIN_URL_RE.search(final_path) and not LOGIN_URL_RE.search(requested_path):
         return True
+    if SESSION_BOUNCE_RE.search(final_url) and not SESSION_BOUNCE_RE.search(requested_url):
+        return True
+    # bounced to another host's auth flow (e.g. product app -> central account/IdP)
+    if host_of(final_url) != host_of(requested_url) and LOGIN_URL_RE.search(final_path):
+        return True
     # A password field alone is not proof (settings pages have them) - only after a redirect.
     redirected = final_url.split("#", 1)[0].rstrip("/") != requested_url.split("#", 1)[0].rstrip("/")
     has_password = any(str(i.get("type")) == "password" and i.get("visible", True) for i in inputs)
@@ -115,7 +135,8 @@ def write_state(path: Path, state: dict[str, Any]) -> None:
 
 
 async def capture_storage_state(url: str, out: Path, *, wait_for_url: str | None = None, timeout_s: float = 300,
-                                headless: bool = False, host_resolver_rules: str | None = None) -> dict[str, Any]:
+                                headless: bool = False, host_resolver_rules: str | None = None,
+                                settle_s: float = 3.0) -> dict[str, Any]:
     """Open a browser at *url*, let the user log in, and save the session.
 
     Finishes when the URL matches *wait_for_url* (glob), or when the user closes the window;
@@ -139,7 +160,15 @@ async def capture_storage_state(url: str, out: Path, *, wait_for_url: str | None
                 try:
                     last = await ctx.storage_state()
                     if wait_for_url and fnmatch.fnmatch(page.url, wait_for_url):
+                        # SPAs often finish signing in *after* the URL changes (e.g. a session handed
+                        # from an account app to the product app), so wait for the network to go idle
+                        # and give the app a moment to persist cookies/storage before saving.
                         await page.wait_for_load_state("load")
+                        try:
+                            await page.wait_for_load_state("networkidle", timeout=15_000)
+                        except PWError:
+                            pass
+                        await asyncio.sleep(settle_s)
                         last = await ctx.storage_state()
                         break
                 except PWError:

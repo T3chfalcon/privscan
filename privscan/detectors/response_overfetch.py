@@ -5,11 +5,13 @@ from __future__ import annotations
 import ipaddress
 import json
 import re
+from urllib.parse import urlsplit
 from dataclasses import dataclass, field
 from typing import Any
 
 from ..analysis import iter_json_leaves
 from ..models import (
+    NetworkEvent,
     Confidence,
     EvidenceChain,
     EvidenceItem,
@@ -53,6 +55,9 @@ CARD_KEYS = {"creditcard", "cardnumber", "ccnumber", "pan", "card"}
 SECRET_KEYS = {"apikey", "secret", "secretkey", "accesstoken", "refreshtoken", "privatekey", "clientsecret", "sessiontoken"}
 IP_KEYS = {"ip", "ipaddress", "lastloginip", "signupip", "remoteip", "clientip"}
 CRITICAL_KINDS = {"credential", "ssn", "card", "secret"}
+#: Token-issuing endpoints: a credential in *their* response is the requester's own session.
+TOKEN_ISSUER_RE = re.compile(r"/(?:auth|oauth2?|sessions?|token|tokens|login|signin|sign-in|refresh|sso)(?:[/?._-]|$)", re.I)
+OWN_SESSION_KINDS = {"secret"}
 DOB_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$|^\d{2}/\d{2}/\d{4}$")
 
 
@@ -144,10 +149,13 @@ def _parse_js_assignment(expr: str) -> Any:
 
 
 class ResponseOverfetchDetector(Detector):
+    _authenticated: bool = False
+
     name = "response_overfetch"
     description = "PII exposed to unauthenticated visitors in API responses or SSR hydration data."
 
     def run(self, ctx: DetectorContext) -> list[Finding]:
+        self._authenticated = ctx.capture.authenticated
         findings: list[Finding] = []
         for doc in ctx.documents():
             if ctx.identity.classify_url(doc.url) != Party.FIRST:
@@ -177,15 +185,59 @@ class ResponseOverfetchDetector(Detector):
                 obj = json.loads(ev.response_body)
             except ValueError:
                 continue
-            authed = "authorization" in ev.request_headers
-            f = self._finding(ev.phase, ev.page_url, f"JSON response {ev.url.split('?', 1)[0]}", scan_json(obj),
+            # Logged in (storage-state scan, or explicit credentials on the request): the account
+            # owner's own profile, tokens and keys are expected in responses - not over-fetch.
+            authed = ctx.capture.authenticated or "authorization" in ev.request_headers
+            exp = self._drop_own_session_tokens(ctx, ev, scan_json(obj))
+            f = self._finding(ev.phase, ev.page_url, f"JSON response {ev.url.split('?', 1)[0]}", exp,
                               ev.url, ev.method, authed)
             if f:
                 findings.append(f)
         return findings
 
+    @staticmethod
+    def _drop_owner_data(exp: Exposure) -> Exposure:
+        """Authenticated response: keep only what can be *other people's* data - several distinct
+        personal emails (team/contact lists leaking beyond the owner) or hard identifiers
+        (credentials, SSNs, card numbers). A single email, the owner's own (encrypted) keys and
+        session tokens are the logged-in user's own data."""
+        hard = [h for h in exp.hits if h[0] in ("credential", "ssn", "card")]
+        emails = {v.lower() for k, _, v in exp.hits if k == "email"}
+        if not hard and len(emails) < 2:
+            return Exposure(hits=[], keyed=False)
+        keep = [h for h in exp.hits if h[0] not in ("secret",)]
+        return Exposure(hits=keep, keyed=exp.keyed and bool(keep))
+
+    @staticmethod
+    def _drop_own_session_tokens(ctx: DetectorContext, ev: NetworkEvent, exp: Exposure) -> Exposure:
+        """Session/access tokens returned to the client that requested them are not over-fetch.
+
+        Evidence, either of: the response answers a token-issuing request (POST to an
+        auth/session/token/login/refresh endpoint), or the browser later sends the same value
+        back (Authorization header, cookie or body) - proving it was issued *to this client*.
+        Personal data in the same response is still reported.
+        """
+        secrets = [(k, p, v) for k, p, v in exp.hits if k in OWN_SESSION_KINDS]
+        if not secrets:
+            return exp
+        issuer = ev.method.upper() == "POST" and bool(TOKEN_ISSUER_RE.search(urlsplit(ev.url).path))
+        later = [e for e in ctx.events(ev.phase) if e.ts_ms >= ev.ts_ms and e.id != ev.id and e.party == Party.FIRST]
+
+        def reused(value: str) -> bool:
+            for e in later:
+                hdrs = " ".join(e.request_headers.get(h, "") for h in ("authorization", "cookie", "x-pm-uid"))
+                if value in hdrs or (e.post_data and value in e.post_data):
+                    return True
+            return False
+
+        keep = [h for h in exp.hits if h[0] not in OWN_SESSION_KINDS or not (issuer or reused(h[2]))]
+        return Exposure(hits=keep, keyed=exp.keyed and bool(keep))
+
     def _finding(self, phase: Phase, page_url: str, source: str, exp: Exposure, url: str,
                  method: str | None, authed: bool = False) -> Finding | None:
+        authed = authed or self._authenticated
+        if authed:  # JSON responses *and* hydration blobs of logged-in pages
+            exp = self._drop_owner_data(exp)
         if not exp.hits:
             return None
         kinds = exp.kinds
