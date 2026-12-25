@@ -140,6 +140,10 @@ class PhaseRecorder:
         self._pages: set[int] = set()
         self._inflight: set[Request] = set()
         self.last_activity_ms = 0.0
+        # main-frame navigation responses (status, lower-cased headers) and challenge-platform
+        # requests: lets bot-wall detection work even when the interstitial never finishes loading
+        self.nav_responses: list[tuple[int, dict[str, str]]] = []
+        self.challenge_requests: int = 0
         self.hooks: list[HookInvocation] = []
         self.storage: list[StorageSnapshot] = []
         self.documents: list[DocumentSnapshot] = []
@@ -216,6 +220,13 @@ class PhaseRecorder:
         # Headers received counts as settled: bodies a page never reads never "finish".
         self._inflight.discard(response.request)
         self._touch()
+        try:
+            req = response.request
+            if req.is_navigation_request() and req.frame == req.frame.page.main_frame:
+                self.nav_responses.append(
+                    (int(response.status), {str(k).lower(): str(v) for k, v in response.headers.items()}))
+        except (PWError, AttributeError):
+            pass
 
     def _on_failed(self, request: Request) -> None:
         self._inflight.discard(request)
@@ -267,6 +278,8 @@ class PhaseRecorder:
         except PWError:
             pass
         self._requests.append((request, self.now_ms(), page_url, frame_url))
+        if CHALLENGE_REQUEST_RE.search(request.url):
+            self.challenge_requests += 1
         self._inflight.add(request)
         self._touch()
 
@@ -498,6 +511,25 @@ CHALLENGE_BODY_RE = re.compile(
     r"px-captcha|_Incapsula_Resource|perimeterx|ddos-guard", re.I)
 
 
+CHALLENGE_REQUEST_RE = re.compile(
+    r"/cdn-cgi/challenge-platform/|^https?://challenges\.cloudflare\.com/|captcha-delivery\.com/|"
+    r"/_Incapsula_Resource|px-captcha", re.IGNORECASE)
+BLOCKING_STATUSES = frozenset({401, 403, 429, 503})
+
+
+def navigation_was_challenged(nav_responses: list[tuple[int, dict[str, str]]], challenge_requests: int) -> bool:
+    """Bot wall seen at the network layer, for interstitials that never finish loading (the page
+    keeps re-navigating, so its HTML cannot be read). Cloudflare marks challenge responses with
+    ``cf-mitigated: challenge``; otherwise require a blocking main-document status *and* a request
+    to a challenge platform during the same visit (a Turnstile widget on a 200 page is not a wall)."""
+    for status, headers in nav_responses:
+        if headers.get("cf-mitigated", "").lower() == "challenge":
+            return True
+        if status in BLOCKING_STATUSES and challenge_requests > 0:
+            return True
+    return False
+
+
 def looks_like_bot_challenge(status: int | None, html: str) -> bool:
     """A bot-protection interstitial rather than the site (Cloudflare, DataDome, PerimeterX,
     Imperva, DDoS-Guard). Requires a challenge title, or a blocking status plus a challenge
@@ -594,6 +626,7 @@ class ScanEngine:
     async def _visit(self, page: Page, url: str, rec: PhaseRecorder) -> bool:
         rec.current_page_url = url
         self._emit("page", phase=rec.phase.value, url=url)
+        nav_mark, chl_mark = len(rec.nav_responses), rec.challenge_requests
         response = None
         try:
             response = await page.goto(url, wait_until="load", timeout=self.s.timeout_ms)
@@ -610,10 +643,14 @@ class ScanEngine:
         rec.current_page_url = page.url
         await rec.snapshot_document(page, url, response)
         doc = rec.documents[-1] if rec.documents else None
-        if doc is not None and looks_like_bot_challenge(doc.status, doc.html):
+        walled = (doc is not None and looks_like_bot_challenge(doc.status, doc.html)) or navigation_was_challenged(
+            rec.nav_responses[nav_mark:], rec.challenge_requests - chl_mark)
+        if walled:
             # privscan never tries to get past bot protection: record it and stop the scan.
             self.challenged = True
-            rec.errors.append(f"[{rec.phase.value}] bot challenge served for {url} (HTTP {doc.status}); "
+            status = doc.status if doc is not None and doc.status else next(
+                (st for st, _ in reversed(rec.nav_responses[nav_mark:])), None)
+            rec.errors.append(f"[{rec.phase.value}] bot challenge served for {url} (HTTP {status}); "
                               "scan stopped - privscan does not bypass bot protection")
             self._emit("challenge", phase=rec.phase.value, url=url)
             return False

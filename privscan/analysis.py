@@ -36,6 +36,10 @@ STATIC_TYPES = frozenset({"script", "stylesheet", "font", "media", "texttrack", 
 CACHE_BUSTER_KEYS = frozenset({"v", "ver", "version", "cb", "_", "rnd", "rand", "random", "cachebuster",
                                "t", "ts", "timestamp", "nonce", "hash", "build", "rev", "z"})
 MAX_FIELDS = 2000
+#: SDK/client version strings ("sentry.javascript.browser/7.120.4"): same for every visitor
+VERSION_STRING_RE = re.compile(r"[A-Za-z][\w.-]*/v?\d+(?:\.\d+)+(?:[-+][\w.]+)?")
+#: an image response larger than this is content (thumbnail, photo), not a tracking pixel
+CONTENT_IMAGE_MIN_BYTES = 2048
 
 #: Contexts that share browser storage belong to the same isolation group. A tracking value
 #: that recurs across *different* groups cannot come from cookies/storage.
@@ -170,6 +174,8 @@ def looks_like_identifier(value: str) -> bool:
     v = (value or "").strip()
     if not 8 <= len(v) <= 256 or "://" in v or " " in v:
         return False
+    if VERSION_STRING_RE.fullmatch(v):
+        return False
     if UUID_RE.fullmatch(v) or GA_CID_RE.fullmatch(v):
         return True
     if v.isdigit():
@@ -277,6 +283,9 @@ class EvidenceIndex:
         self.email_hashes: dict[str, tuple[str, str]] = {}
         self.stored_ids: dict[str, StoredIdentifier] = {}
         self._value_requests: dict[tuple[str, str], set[str]] = defaultdict(set)
+        self._value_groups: dict[tuple[str, str], set[str]] = defaultdict(set)
+        self._served: list[str] = []  # first-party HTML + response bodies (site code/config)
+        self._static_cache: dict[str, bool] = {}
         self.third_party_values: dict[str, set[str]] = defaultdict(set)
 
     # ---------------------------------------------------------------- build
@@ -303,6 +312,8 @@ class EvidenceIndex:
             phase = Phase(phase_name)
             for doc in pc.documents:
                 idx._scan_text_for_emails(doc.html, f"document {doc.url}")
+                if doc.html:
+                    idx._served.append(doc.html)
             for snap in pc.storage:
                 for c in snap.cookies:
                     idx._scan_text_for_emails(unquote(c.value), f"cookie {c.name}")
@@ -327,6 +338,8 @@ class EvidenceIndex:
                         idx._add_stored_value(unquote(val.strip()), "cookie", name.strip(), host_of(hook.frame_url), phase)
             for ev in pc.network:
                 idx._scan_text_for_emails(ev.response_body, f"response {ev.url}")
+                if ev.response_body and ev.resource_type in ("script", "document"):
+                    idx._served.append(ev.response_body)
                 fields = extract_fields(ev)
                 for f in fields:
                     idx._scan_text_for_emails(f.value, f"request {ev.url}")
@@ -334,6 +347,7 @@ class EvidenceIndex:
                     for f in fields:
                         if looks_like_identifier(f.value):
                             idx._value_requests[(ev.site, f.value)].add(ev.id)
+                            idx._value_groups[(ev.site, f.value)].add(ISOLATION_GROUPS.get(phase, phase.value))
                         idx.third_party_values[f.value].add(ev.host)
                     for _, v in parse_cookie_header(ev.request_headers.get("cookie", "")):
                         idx.third_party_values[v].add(ev.host)
@@ -368,6 +382,19 @@ class EvidenceIndex:
 
     def is_repeated(self, site: str, value: str) -> bool:
         return len(self._value_requests.get((site, value), ())) >= 2
+
+    def is_static_config(self, site: str, value: str) -> bool:
+        """A value sent identically from separate isolated profiles *and* embedded verbatim in the
+        site's served code (an SDK public key/DSN, a property id) is configuration, not a visitor
+        identifier. Runtime fingerprint hashes are also cross-context-identical but never appear
+        in served code, so they still count."""
+        if len(self._value_groups.get((site, value), ())) < 2:
+            return False
+        hit = self._static_cache.get(value)
+        if hit is None:
+            hit = any(value in text for text in self._served)
+            self._static_cache[value] = hit
+        return hit
 
     def transmitted_to_third_party(self, value: str) -> set[str]:
         hosts = set(self.third_party_values.get(value, set()))
@@ -425,7 +452,11 @@ def assess_tracking(ev: NetworkEvent, knowledge: Knowledge, index: EvidenceIndex
     )
     if beacon:
         signals.append(f"beacon_transport:{ev.resource_type}/{ev.method}")
-    path_hit = bool(knowledge.tracking_path_re.search(path))
+    # A sizeable GET image is content (a thumbnail named /uploads/event/<uuid>.png), not a pixel:
+    # its path and path segments say nothing about tracking. Query parameters still count.
+    content_image = (ev.resource_type == "image" and ev.method == "GET" and not beacon
+                     and clen is not None and clen.isdigit() and int(clen) > CONTENT_IMAGE_MIN_BYTES)
+    path_hit = not content_image and bool(knowledge.tracking_path_re.search(path))
     if path_hit:
         signals.append("tracking_endpoint_path")
     if ev.party == Party.CLOAKED:
@@ -445,14 +476,14 @@ def assess_tracking(ev: NetworkEvent, knowledge: Knowledge, index: EvidenceIndex
         if corr:
             ids.append(IdentifierHit(f.location, f.key, v, "correlated", corr.source))
             continue
-        if static or not looks_like_identifier(v):
+        if static or not looks_like_identifier(v) or (content_image and f.location == "path"):
             continue
         nkey = pii.normalize_key(f.key)
         if nkey in CACHE_BUSTER_KEYS:
             continue
         if nkey in knowledge.identifier_keys:
             ids.append(IdentifierHit(f.location, f.key, v, "id_key"))
-        elif index.is_repeated(ev.site, v):
+        elif index.is_repeated(ev.site, v) and not index.is_static_config(ev.site, v):
             ids.append(IdentifierHit(f.location, f.key, v, "repeated"))
     cookie_header = ev.request_headers.get("cookie", "")
     for name, value in parse_cookie_header(cookie_header):

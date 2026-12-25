@@ -382,3 +382,105 @@ def test_scan_stops_cleanly_on_bot_challenge(server) -> None:
     hits = [p for h, _, p in server.hits[mark:] if h == CHALLENGED]
     assert hits.count("/") == 1, hits  # one navigation, no retries, no further contexts or crawl
     assert all(p == "/" or p.startswith("/cdn-cgi/") for p in hits), hits  # only the interstitial's own assets
+
+
+def test_challenge_detected_when_interstitial_never_settles(server) -> None:
+    """chess.com regression: a managed challenge that keeps re-navigating left the snapshot with
+    no readable HTML, so the scan ran every context against the wall and reported a clean grade."""
+    import asyncio as _asyncio
+
+    from privscan.engine import ScanEngine
+    from privscan.matrix import ACTIVE, BASELINE
+    from tests.conftest import settings_for
+    from tests.fixtures.server import LOOPWALL
+    s = settings_for(server.url(LOOPWALL), idle_wait_ms=300, max_pages=3, timeout_ms=4000)
+    cap = _asyncio.run(ScanEngine(s, IdentityResolver(s.url)).run([BASELINE, ACTIVE], run_crawl=True))
+    assert list(cap.phases) == ["baseline"], "nothing may run after a challenge"
+    assert any("bot challenge" in e and "HTTP 403" in e for e in cap.phases["baseline"].errors)
+
+
+def test_navigation_challenge_rule() -> None:
+    from privscan.engine import navigation_was_challenged
+    assert navigation_was_challenged([(403, {"cf-mitigated": "challenge"})], 0)
+    assert navigation_was_challenged([(307, {}), (403, {})], 1)
+    assert not navigation_was_challenged([(403, {})], 0)        # plain 403, no challenge platform
+    assert not navigation_was_challenged([(200, {})], 3)        # Turnstile widget on a real page
+
+
+# --------------------------------------------------------------------------- chess.com false positives
+
+def _chess_capture(events_for, html: str = "", script_body: str | None = None):
+    from privscan.identity import host_of, site_of
+    from privscan.models import (
+        DocumentSnapshot,
+        NetworkEvent,
+        PhaseCapture,
+        ScanCapture,
+    )
+    target = "https://www.chess-arena.com/"
+    identity = IdentityResolver(target)
+    phases = {}
+    for gi, phase in enumerate((Phase.BASELINE, Phase.ACTIVE, Phase.REJECT, Phase.GPC)):
+        evs = []
+        for j, (url, rtype, method, clen) in enumerate(events_for(phase)):
+            host = host_of(url)
+            evs.append(NetworkEvent(
+                id=f"{phase.value}-{j:05d}", phase=phase, page_url=target, url=url, method=method,
+                resource_type=rtype, ts_ms=float(j), status=200,
+                response_headers={"content-length": str(clen)}, party=identity.classify(host),
+                site=site_of(host), host=host))
+        if script_body is not None:
+            evs.append(NetworkEvent(
+                id=f"{phase.value}-js", phase=phase, page_url=target, url=target + "bundle.js", method="GET",
+                resource_type="script", ts_ms=0.0, status=200, response_body=script_body,
+                party=identity.classify("www.chess-arena.com"), site="chess-arena.com", host="www.chess-arena.com"))
+        phases[phase.value] = PhaseCapture(
+            phase=phase, started_epoch_ms=float(gi * 1000), network=evs, pages=[target],
+            documents=[DocumentSnapshot(phase=phase, requested_url=target, url=target, status=200, html=html)])
+    return ScanCapture(target_url=target, first_party_sites=sorted(identity.first_party_sites), phases=phases), identity
+
+
+def _tracking(capture, identity):
+    from privscan.detectors.base import DetectorContext
+    ctx = DetectorContext.build(capture, identity, Knowledge.load())
+    return {ev.url: ctx.assess(ev) for pc in capture.phases.values() for ev in pc.network}
+
+
+def test_content_thumbnail_on_asset_cdn_is_not_a_beacon() -> None:
+    """chess.com: /uploads/v1/event_index/<uuid>.png thumbnails (8-54 KB) on the site's image CDN
+    matched the tracking-path regex ('event') and the UUID filename counted as an identifier."""
+    thumb = ("https://images.arenafiles-cdn.com/uploads/v1/event_index/"
+             "76b2af46-e4eb-11f0-b982-37ce407d3a67-1.9c3b236b.320x180o.84a7523a38a6.png")
+    pixel = "https://px.arenafiles-cdn.com/events/76b2af46-e4eb-11f0-b982-37ce407d3a67"
+    cap, identity = _chess_capture(lambda ph: [(thumb, "image", "GET", 8784), (pixel, "image", "GET", 43)])
+    res = _tracking(cap, identity)
+    assert not res[thumb].is_tracking, res[thumb].signals
+    assert res[pixel].is_tracking, "a tiny image on a tracking path with an id is still a pixel"
+
+
+def test_public_sdk_key_and_version_are_not_visitor_identifiers() -> None:
+    """chess.com: Sentry's public DSN key and SDK version string were 'repeated identifiers'
+    (they are the same for every visitor), producing HIGH pre-consent and GPC findings."""
+    key = "20162e70eae1422ea8a429a79c3af592"
+    sentry = (f"https://o90235.ingest.errwatch.io/api/198358/envelope/?sentry_key={key}"
+              "&sentry_version=7&sentry_client=sentry.javascript.browser%2F7.120.4")
+    bundle = f'init({{dsn:"https://{key}@o90235.ingest.errwatch.io/198358"}})'
+    cap, identity = _chess_capture(lambda ph: [(sentry, "fetch", "POST", 2), (sentry, "fetch", "POST", 2)],
+                                   script_body=bundle)
+    assert not _tracking(cap, identity)[sentry].is_tracking
+
+
+def test_runtime_fingerprint_id_still_counts_without_served_code() -> None:
+    """Counter-test: a cross-context-identical value that is *not* in served code (a runtime
+    fingerprint hash) keeps counting as an identifier."""
+    fp = "https://collect.fp-vendor.io/c?vid=9f8e7d6c5b4a39281706f5e4d3c2b1a0"
+    cap, identity = _chess_capture(lambda ph: [(fp, "fetch", "POST", 2), (fp, "fetch", "POST", 2)],
+                                   script_body="init({site:'arena'})")
+    assert _tracking(cap, identity)[fp].is_tracking
+
+
+def test_version_strings_are_not_identifiers() -> None:
+    from privscan.analysis import looks_like_identifier
+    assert not looks_like_identifier("sentry.javascript.browser/7.120.4")
+    assert not looks_like_identifier("analytics-js/2.11.3-beta.1")
+    assert looks_like_identifier("9f8e7d6c5b4a39281706f5e4d3c2b1a0")
