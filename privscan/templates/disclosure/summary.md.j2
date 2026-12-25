@@ -1,0 +1,60 @@
+# Privacy Disclosure Pack: {{ ex.target_url }}
+
+- **Tool:** privscan {{ report.tool_version }} (`{{ ex.mode }}` / matrix profile `{{ ex.matrix_profile }}`)
+- **Scan window:** {{ ex.started_at }} to {{ ex.finished_at }} ({{ "%.1f"|format(ex.duration_s) }}s)
+- **Posture Grade:** {{ ex.grade or "-" }} ({{ ex.score if ex.score is not none else "-" }}/100)
+- **Tiers:** Tier 1 = {{ ex.tier1 }} | Tier 2 = {{ ex.tier2 }} | Tier 3 = {{ ex.tier3 }}
+- **Consent verdict:** `{{ ex.consent_verdict }}` | **GPC:** `{{ ex.gpc_verdict }}` | **DNT:** `{{ ex.dnt_verdict }}`
+- **Redaction state:** {{ "REDACTED" if report.redacted else "RAW LOCAL" }}
+
+## Executive Summary
+
+{{ ex.scorecard_summary }}
+
+### Top 3 Risks
+
+{% if top_risks %}
+{% for risk in top_risks %}
+{{ loop.index }}. **{{ risk.headline }}** (`{{ risk.severity }}` / {{ risk.tier }}) — {{ risk.one_liner }}
+{% endfor %}
+{% else %}
+No Tier 1 or Tier 2 privacy risks were identified during this scan.
+{% endif %}
+
+{% if matrix_rows %}
+## 6-Context Matrix Summary
+
+| Context | Requests | Third-party hosts | Tracking hosts | Cookies | Storage keys |
+|---|---|---|---|---|---|
+{% for r in matrix_rows %}
+| {{ r.label }} | {{ r.requests }} | {{ r.third_party_count }} | {{ r.tracking_hosts }} | {{ r.cookies }} | {{ r.storage_keys }} |
+{% endfor %}
+
+{% endif %}
+## Fourth-Party Supply Chain
+
+{% if fourth_nodes %}
+Detected **{{ fourth_nodes|length }}** fourth-party entity(ies) loaded indirectly via intermediate scripts:
+
+{% for n in fourth_nodes %}
+- `{{ n.id }}` (depth {{ n.depth }}, tracking: {{ "yes" if n.tracking else "no" }}, findings: {{ n.findings|join(", ") or "none" }})
+{% endfor %}
+{% else %}
+No indirect fourth-party tracking chains were detected.
+{% endif %}
+
+## Findings & Individual Advisories
+
+{% if finding_files %}
+| # | Tier | Severity | Confidence | Detector | Finding | Advisory File |
+|---|---|---|---|---|---|---|
+{% for item in finding_files %}
+| {{ loop.index }} | {{ item.tier }} | {{ item.finding.severity.value }} | {{ item.finding.confidence.value }} | `{{ item.finding.detector }}` | {{ item.title_escaped }} | [`{{ item.filename }}`](./{{ item.filename }}) |
+{% endfor %}
+{% else %}
+No findings at or above the configured confidence threshold. No individual advisory files were generated.
+{% endif %}
+
+## Regulatory Notice
+
+> {{ disclaimer }}

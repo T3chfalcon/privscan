@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Order confirmed - Buggy Shop</title>
+<script src="http://metrics-collector.net:{{PORT}}/tracker.js"></script>
+</head><body>
+<h1>Thanks for your order!</h1>
+<nav><a href="/">Home</a> <a href="/product/42">Trail shoe</a> <a href="/checkout/thanks">Your order</a> <a href="/reset-password?token={{RESET_TOKEN}}">Reset password</a> <a href="/fp">Deals</a> <a href="/logout">Log out</a></nav>
+<p>A receipt was sent to <span id="buyer-email">{{BUYER_EMAIL}}</span>.</p>
+<script>
+  // BUG: ad conversion pixels receive the buyer's email in clear text and as SHA-256.
+  (function () {
+    var em = document.getElementById('buyer-email').textContent.trim();
+    new Image().src = 'http://adsync-pixel.io:{{PORT}}/pixel.gif?ev=purchase&value=59.90&currency=USD&em=' + encodeURIComponent(em);
+    new Image().src = 'http://adsync-pixel.io:{{PORT}}/pixel.gif?ev=match&hem={{BUYER_SHA256}}';
+  })();
+</script>
+<div id="cookie-banner" class="cookie-consent" role="dialog" aria-label="Cookie consent" hidden>
+  <p>We use cookies to improve your experience.</p>
+  <button id="accept-all">Accept all</button>
+  <button id="reject-all">Reject all</button>
+</div>
+<script src="/static/consent.js"></script>
+</body></html>

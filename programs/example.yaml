@@ -1,0 +1,25 @@
+# privscan bug-bounty program file. Copy the scope and rules from the program's policy page.
+name: Example Corp
+platform: hackerone            # hackerone | bugcrowd | intigriti | yeswehack | private
+handle: yourhandle
+scope:
+  in:
+    - example.com
+    - "*.example.com"
+  out:
+    - status.example.com
+    - "*/careers/*"
+# Identification headers many programs require (sent ONLY to in-scope hosts).
+headers:
+  X-Bug-Bounty: yourhandle
+user_agent_suffix: "privscan-research (HackerOne: yourhandle)"
+rate_limit_rps: 2              # max requests/second to in-scope hosts (all contexts combined)
+exclude_preset: standard       # none | standard | strict  (standard = typical "informative" classes)
+exclude_categories: []         # add categories the policy lists as out of scope
+include_categories: []         # re-enable categories the policy explicitly pays for
+min_confidence: HIGH
+min_severity: MEDIUM           # INFO/LOW are never reportable by default
+allow_form_submit: false
+# max_pages: 20
+
+# Categories: cookie_flags, credential_leak, dark_pattern, data_leak, do_not_track, fingerprinting, fourth_party, other, pii_exposure, sdk_config, security_headers, service_worker, session_replay, third_party_assets, tracking_consent, url_pii

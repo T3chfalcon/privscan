@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Form Lab</title></head>
+<body>
+<h1>Form submission safety lab</h1>
+<!-- eligible: the first non-login, non-destructive, same-origin form is the only one submitted -->
+<form id="newsletter" action="/subscribe" method="post">
+  <label>Email <input name="email" type="email"></label><button type="submit">Subscribe</button>
+</form>
+<form id="contact" action="/contact" method="post">
+  <label>Email <input name="reply_to" type="email"></label>
+  <label>Message <textarea name="message"></textarea></label><button type="submit">Send</button>
+</form>
+<!-- login forms: never submitted -->
+<form id="login" action="/session" method="post">
+  <input name="username" type="text" autocomplete="username" aria-label="Username">
+  <input name="password" type="password" autocomplete="current-password" aria-label="Password">
+  <button type="submit">Log in</button>
+</form>
+<form id="magic" action="/auth/magic-link" method="post">
+  <label>Work email <input name="email" type="email"></label><button type="submit">Email me a sign-in link</button>
+</form>
+<form id="otp" action="/confirm" method="post">
+  <label>Code <input name="code" type="text" autocomplete="one-time-code"></label><button type="submit">Verify</button>
+</form>
+<!-- destructive / cross-origin: never submitted -->
+<form id="danger" action="/account/delete" method="post">
+  <label>Reason <input name="reason" type="text"></label><button type="submit">Delete account</button>
+</form>
+<form id="offsite" action="http://adsync-pixel.io:{{PORT}}/collect" method="post">
+  <label>Email <input name="email" type="email"></label><button type="submit">Partner offer</button>
+</form>
+</body></html>

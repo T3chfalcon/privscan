@@ -1,0 +1,36 @@
+# Benign / strictly-necessary third parties. Findings from tracking-oriented detectors
+# (pre_consent_exfil, consent_bypass, fingerprinting_intent, storage_hygiene tracking checks)
+# whose target matches an entry here are suppressed. PII-leak and over-fetch detectors are
+# never suppressed by this list: leaking PII to an allowlisted host is still a leak.
+hosts:
+  - challenges.cloudflare.com
+  - "*.hcaptcha.com"
+  - hcaptcha.com
+  - js.stripe.com
+  - m.stripe.network
+  - m.stripe.com
+  - fonts.googleapis.com
+  - fonts.gstatic.com
+  - cdnjs.cloudflare.com
+  - cdn.jsdelivr.net
+  - unpkg.com
+  - ajax.googleapis.com
+  - code.jquery.com
+  - js.braintreegateway.com
+  - assets.braintreegateway.com
+  - api.arkoselabs.com
+  - client-api.arkoselabs.com
+
+url_patterns:
+  - "https://www.google.com/recaptcha/*"
+  - "https://www.gstatic.com/recaptcha/*"
+  - "https://www.recaptcha.net/recaptcha/*"
+
+cookies:
+  - __cf_bm
+  - cf_clearance
+  - __stripe_mid
+  - __stripe_sid
+  - __Host-csrf*
+  - csrftoken
+  - XSRF-TOKEN

@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Dashboard - Acme App</title></head>
+<body>
+<h1>Your workspace</h1>
+<nav>
+  <a href="/dashboard">Dashboard</a>
+  <a href="/projects/1">Project Alpha</a>
+  <a href="/settings/billing">Billing</a>
+  <a href="/workspace/delete">Delete workspace</a>
+  <a href="/tokens/revoke">Revoke tokens</a>
+  <a href="/logout">Log out</a>
+</nav>
+<p id="who">Loading…</p>
+<form id="invite" action="/invite" method="post">
+  <label>Invite a teammate <input name="email" type="email"></label><button type="submit">Invite</button>
+</form>
+<script src="/static/app.js"></script>
+</body></html>

@@ -1,0 +1,46 @@
+# {{ title }}
+
+_Target: {{ report.target_url }} - scanned {{ scan_time }} UTC with privscan {{ report.tool_version }}{{ " (evidence redacted)" if report.redacted else " (raw local evidence)" }}_
+
+| Severity | Confidence | Asset | Redaction State |
+|---|---|---|---|
+| {{ finding.severity.value }} ({{ tier }}) | {{ finding.confidence.value }} | `{{ finding.target }}` | {{ "REDACTED" if report.redacted else "RAW LOCAL" }} |
+
+## Summary
+
+{{ summary }}
+{% if finding.rationale %}
+> **Calibration note:** {{ finding.rationale }}
+{% endif %}
+
+## Proof / 6-Context Delta
+
+{{ matrix_md }}
+{% if chain_paths %}
+
+**Fourth-Party Chain:** {{ chain_paths[0]|map('tojson')|join(" -> ") | replace('"', '`') }}
+{% endif %}
+
+## Steps to Reproduce
+
+{% for step in repro_steps %}
+{{ loop.index }}. {{ step }}
+{% endfor %}
+
+## Evidence
+
+```{{ evidence_lang }}
+{{ evidence_block }}
+```
+
+## Impact & Remediation
+
+**Impact**
+{% for bullet in impact_bullets %}
+- {{ bullet }}
+{% endfor %}
+
+**Remediation**
+{% for bullet in remediation_bullets %}
+- {{ bullet }}
+{% endfor %}

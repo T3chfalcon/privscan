@@ -1,0 +1,3 @@
+# Storage states are live logins - never commit them.
+*
+!.gitignore

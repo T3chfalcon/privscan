@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Deep Media</title>
+<style>
+  @font-face { font-family: 'DeepSans'; src: url('http://webfont-cdn.net:{{PORT}}/f.woff2') format('woff2'); }
+  body { font-family: 'DeepSans', sans-serif; margin: 0; color: #222; }
+  main { padding: 16px; }
+  .card { border: 1px solid #ddd; padding: 12px; display: inline-block; }
+  .consent-banner, .consent-modal { position: fixed; left: 0; right: 0; bottom: 0; background: #ffffff; padding: 20px;
+                                    box-shadow: 0 -2px 12px rgba(0,0,0,.2); z-index: 10; }
+  .btn-primary { background: #0a7d3e; color: #ffffff; font-size: 18px; font-weight: 700; padding: 14px 36px; border: 0; border-radius: 6px; }
+  .btn-link { background: transparent; border: 0; color: #9a9a9a; font-size: 11px; text-decoration: underline; padding: 2px; }
+  .btn-ghost { background: #eeeeee; border: 0; color: #c4c4c4; font-size: 11px; padding: 2px 4px; }
+</style>
+<script>
+  // First-party bootstrap: consent state + first-party visitor id.
+  (function () {
+    var m = document.cookie.match(/(?:^|; )dm_consent=([^;]+)/);
+    window.dmConsent = m ? m[1] : null;
+    var v = localStorage.getItem('dm_vid');
+    if (!v) { v = 'v' + Math.random().toString(36).slice(2, 12) + Date.now().toString(36); localStorage.setItem('dm_vid', v); }
+    window.dmVid = v;
+  })();
+</script>
+<!-- BUG: tag manager silently injects a sub-tracker which fires a fourth-party ad pixel -->
+<script src="http://tagpilot-cdn.com:{{PORT}}/tm.js"></script>
+<!-- BUG: ad tag reads Global Privacy Control / DNT and ignores both; device-derived id -->
+<script src="http://adbeacon-gpc.net:{{PORT}}/ad.js"></script>
+<!-- BUG: session-replay recorder beacons form values on blur, before submit -->
+<script src="http://replay-cloud.io:{{PORT}}/rec.js"></script>
+</head><body><main>
+<h1>Deep Media</h1>
+<nav><a href="/">Home</a> <a href="#pricing">Pricing</a></nav>
+<section id="pricing" class="pricing">
+  <div class="card"><h2>Basic</h2><button class="cta">Subscribe</button></div>
+  <div class="card"><h2>Pro</h2><button class="cta">Go Pro</button></div>
+</section>
+<h2>Newsletter</h2>
+<form id="newsletter" action="/newsletter" method="post">
+  <label>Name <input name="name" type="text" autocomplete="name"></label>
+  <label>Email <input name="email" type="email" autocomplete="email"></label>
+  <button type="submit">Sign up</button>
+</form>
+<h2>Member login</h2>
+<form id="login" action="/login" method="post">
+  <input name="username" type="text" autocomplete="username" aria-label="Username">
+  <input name="password" type="password" autocomplete="current-password" aria-label="Password">
+  <button type="submit">Log in</button>
+</form>
+<div style="height: 2600px"></div>
+<footer id="footer"><p>&copy; Deep Media</p></footer>
+</main>
+<script>
+  // BUG: scroll-depth pixel fires (pre-consent) only when the footer becomes visible.
+  (function () {
+    if (window.dmConsent === 'rejected') return;
+    var fired = false;
+    new IntersectionObserver(function (entries) {
+      entries.forEach(function (e) {
+        if (e.isIntersecting && !fired) {
+          fired = true;
+          new Image().src = 'http://scrollmetrics.io:{{PORT}}/px?ev=scroll_depth&depth=100&vid=' + encodeURIComponent(window.dmVid);
+        }
+      });
+    }).observe(document.getElementById('footer'));
+  })();
+  // BUG: service worker with third-party endpoint + personal API response cached on device.
+  if ('serviceWorker' in navigator) { navigator.serviceWorker.register('/sw.js').catch(function () {}); }
+  if (window.caches) { caches.open('dm-api-v1').then(function (c) { return c.add('/api/profile'); }).catch(function () {}); }
+</script>
+<div id="dm-banner" class="consent-banner" role="dialog" aria-label="Cookie consent" hidden>
+  <p>We and our 214 partners value your privacy.</p>
+  <button id="dm-accept" class="btn-primary">Accept all</button>
+  <button id="dm-manage" class="btn-link">Manage options</button>
+</div>
+<div id="dm-modal1" class="consent-modal" role="dialog" aria-label="Privacy preferences" hidden>
+  <p>Legitimate interest is used by our partners.</p>
+  <button class="btn-primary dm-accept">Accept all</button>
+  <button id="dm-advanced" class="btn-link">Advanced settings</button>
+</div>
+<div id="dm-modal2" class="consent-modal" role="dialog" aria-label="Advanced privacy settings" hidden>
+  <p>Vendor list (214)</p>
+  <button class="btn-primary" id="dm-save">Save choices</button>
+  <button id="dm-reject" class="btn-ghost">Reject all</button>
+</div>
+<script src="/static/cmp.js"></script>
+</body></html>

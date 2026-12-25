@@ -1,0 +1,60 @@
+# Corporate parent-entity domain ownership map for distinguishing first-party /
+# sister-company (affiliate) telemetry from true external third-party vendors.
+entities:
+  warner_bros_discovery:
+    - cnn.com
+    - wmcdp.io
+    - turner.com
+    - warnermedia.com
+    - warnermediacdn.com
+    - wbd.com
+    - max.com
+    - hbo.com
+    - bleacherreport.com
+  bbc:
+    - bbc.com
+    - bbc.co.uk
+    - bbci.co.uk
+  disney:
+    - disney.com
+    - espn.com
+    - go.com
+    - bamgrid.com
+  nbcuniversal:
+    - nbcnews.com
+    - nbcuni.com
+    - cnbc.com
+  nytimes:
+    - nytimes.com
+    - nyt.com
+  alphabet:
+    - google.com
+    - youtube.com
+    - gstatic.com
+  meta:
+    - facebook.com
+    - instagram.com
+    - whatsapp.com
+    - fbcdn.net
+  amazon:
+    - amazon.com
+    - aws.amazon.com
+    - twitch.tv
+  microsoft:
+    - microsoft.com
+    - live.com
+    - office.com
+    - github.com
+  paramount:
+    - paramount.com
+    - cbsnews.com
+    - cbs.com
+  conde_nast:
+    - condenast.com
+    - newyorker.com
+    - wired.com
+    - vogue.com
+  news_corp:
+    - wsj.com
+    - dowjones.com
+    - barrons.com
