@@ -239,6 +239,11 @@ class PiiInTransitDetector(Detector):
                     extra_tags: list[str] = []
                     confidence: Confidence = hit.confidence
                     severity = (THIRD_PARTY_SEVERITY if third else FIRST_PARTY_URL_SEVERITY).get(hit.kind, Severity.MEDIUM)
+                    if not third and ev.resource_type != "document" and hit.kind in ("email", "phone"):
+                        # A background first-party request (API call, image) never enters browser
+                        # history and never becomes a page's Referer; only the site's own logs see it.
+                        severity = Severity.LOW
+                        rationale_parts.append("Downgraded: first-party subresource URL (not a page navigation)")
 
                     if hit.kind == "jwt":
                         payload = hit.detail.get("payload") if isinstance(hit.detail.get("payload"), dict) else {}

@@ -306,3 +306,29 @@ def test_service_worker_audit_ignores_hex_after_double_slash() -> None:
     from privscan.detectors.service_worker_audit import URL_RE
     src = 'var a=1;//1445a8d07df740d0be6652c4dc7cafc4\nfetch("https://tracker.example-net.com/p");importScripts("//cdn.example-cdn.io/x.js")'
     assert [m.group(0) for m in URL_RE.finditer(src)] == ["https://tracker.example-net.com/p", "//cdn.example-cdn.io/x.js"]
+
+
+# ------------------------------------------------------------------ 9. first-party subresource URLs (Proton Mail logo proxy)
+
+
+def _pii_findings(events: list) -> list[Finding]:
+    from privscan.models import PhaseCapture, ScanCapture
+    cap = ScanCapture(target_url="https://app.example-svc.com/", first_party_sites=["example-svc.com"],
+                      phases={"baseline": PhaseCapture(phase=Phase.BASELINE, started_epoch_ms=0, network=events)})
+    return PiiInTransitDetector().run(DetectorContext.build(cap, IdentityResolver(cap.target_url), Knowledge.load()))
+
+
+def test_email_in_first_party_api_url_is_low_but_page_url_is_medium() -> None:
+    from privscan.identity import host_of, site_of
+    from privscan.models import NetworkEvent
+
+    def ev(i: int, url: str, rtype: str) -> NetworkEvent:
+        return NetworkEvent(id=f"baseline-{i:05d}", phase=Phase.BASELINE, page_url="https://app.example-svc.com/inbox", url=url,
+                            method="GET", resource_type=rtype, ts_ms=float(i), party=Party.FIRST, site=site_of(host_of(url)),
+                            host=host_of(url), status=200)
+
+    logo = ev(1, "https://app.example-svc.com/api/core/v4/images/logo?Address=news.desk84%40inboxmail.net&Size=32", "image")
+    page = ev(2, "https://app.example-svc.com/welcome?email=ana.lima84%40inboxmail.net", "document")
+    by_rtype = {f.evidence.items[0].data["resource_type"]: f for f in _pii_findings([logo, page])}
+    assert by_rtype["image"].severity == Severity.LOW and "subresource" in by_rtype["image"].rationale
+    assert by_rtype["document"].severity == Severity.MEDIUM
