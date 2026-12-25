@@ -65,6 +65,8 @@ DOB_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$|^\d{2}/\d{2}/\d{4}$")
 class Exposure:
     hits: list[tuple[str, str, str]] = field(default_factory=list)  # (kind, json_path, value)
     keyed: bool = False
+    #: emails that appeared only inside free text (docs, articles, search indexes): content, not records
+    prose: bool = False
 
     @property
     def kinds(self) -> set[str]:
@@ -115,9 +117,17 @@ def scan_json(obj: Any) -> Exposure:
             exp.hits.append((kind, path, str(value)))
             exp.keyed = True
         elif isinstance(value, str) and "@" in value:
-            for e in find_emails(value):
+            found = find_emails(value)
+            for e in found:
                 exp.hits.append(("email", path, e))
+            if found and is_prose(value):
+                exp.prose = True
     return exp
+
+
+def is_prose(value: str) -> bool:
+    """Free text (sentences) rather than a field holding an address."""
+    return len(value) > 120 or len(value.split()) >= 8
 
 
 def scan_js_text(text: str) -> Exposure:
@@ -206,7 +216,7 @@ class ResponseOverfetchDetector(Detector):
         if not hard and len(emails) < 2:
             return Exposure(hits=[], keyed=False)
         keep = [h for h in exp.hits if h[0] not in ("secret",)]
-        return Exposure(hits=keep, keyed=exp.keyed and bool(keep))
+        return Exposure(hits=keep, keyed=exp.keyed and bool(keep), prose=exp.prose)
 
     @staticmethod
     def _drop_own_session_tokens(ctx: DetectorContext, ev: NetworkEvent, exp: Exposure) -> Exposure:
@@ -231,7 +241,7 @@ class ResponseOverfetchDetector(Detector):
             return False
 
         keep = [h for h in exp.hits if h[0] not in OWN_SESSION_KINDS or not (issuer or reused(h[2]))]
-        return Exposure(hits=keep, keyed=exp.keyed and bool(keep))
+        return Exposure(hits=keep, keyed=exp.keyed and bool(keep), prose=exp.prose)
 
     def _finding(self, phase: Phase, page_url: str, source: str, exp: Exposure, url: str,
                  method: str | None, authed: bool = False) -> Finding | None:
@@ -243,6 +253,9 @@ class ResponseOverfetchDetector(Detector):
         kinds = exp.kinds
         distinct_emails = exp.emails
         conf = Confidence.CONFIRMED if exp.keyed else Confidence.HIGH
+        if not exp.keyed and exp.prose:
+            # e.g. a docs search index: example/support addresses in published text are content
+            conf = Confidence.MEDIUM
         if authed:
             conf = Confidence.MEDIUM
         critical = bool(kinds & CRITICAL_KINDS) or len(distinct_emails) >= 2

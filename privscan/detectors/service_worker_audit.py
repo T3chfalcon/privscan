@@ -10,7 +10,9 @@ from ..models import Confidence, EvidenceChain, EvidenceItem, Finding, Party, Se
 from ..pii import JWT_RE, decode_jwt, find_emails
 from .base import Detector, DetectorContext
 
-URL_RE = re.compile(r"""(?:https?:)?//[A-Za-z0-9.\-]+(?::\d+)?(?:/[^\s'"`)]*)?""")
+# Host must look like a domain (labels + alphabetic TLD) or "localhost"; bare hex after "//" in
+# minified code (comments, hashes) is not a URL.
+URL_RE = re.compile(r"""(?:https?:)?//(?:(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}|localhost)(?::\d+)?(?:/[^\s'"`)]*)?""")
 IMPORT_RE = re.compile(r"""importScripts\s*\(([^)]*)\)""")
 
 

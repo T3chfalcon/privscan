@@ -285,3 +285,24 @@ def test_authenticated_owner_data_is_not_overfetch() -> None:
     assert [f.target.rsplit("/", 1)[-1] for f in authed] == ["contacts"]  # owner's own profile/keys dropped
     assert authed[0].confidence == Confidence.MEDIUM  # several emails while logged in: needs a 2nd account to prove
     assert "secret" not in authed[0].tags
+
+
+# ------------------------------------------------------------------ 8. real-target false positives (SimpleLogin docs, Proton Pass SW)
+
+
+def test_docs_search_index_emails_are_content_not_overfetch() -> None:
+    index = _json_event(1, "https://app.example-svc.com/docs/search/search_index.json", "GET", {"docs": [
+        {"location": "faq/", "text": "To create an alias, send an email to ana.lima84@inboxmail.net and we will reply within two days."},
+        {"location": "custom/", "text": "Point your MX records so that mail for rk.dev@postbox-mail.com is delivered through our servers."},
+    ]})
+    found = _overfetch([index])
+    assert found and found[0].confidence == Confidence.MEDIUM  # visible in posture reports, never "reportable"
+    record = _json_event(2, "https://app.example-svc.com/api/team", "GET",
+                         {"members": [{"email": "ana.lima84@inboxmail.net"}, {"email": "rk.dev@postbox-mail.com"}]})
+    assert _overfetch([record])[0].confidence == Confidence.CONFIRMED  # structured records unchanged
+
+
+def test_service_worker_audit_ignores_hex_after_double_slash() -> None:
+    from privscan.detectors.service_worker_audit import URL_RE
+    src = 'var a=1;//1445a8d07df740d0be6652c4dc7cafc4\nfetch("https://tracker.example-net.com/p");importScripts("//cdn.example-cdn.io/x.js")'
+    assert [m.group(0) for m in URL_RE.finditer(src)] == ["https://tracker.example-net.com/p", "//cdn.example-cdn.io/x.js"]
