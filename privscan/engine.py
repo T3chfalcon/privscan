@@ -515,6 +515,8 @@ CHALLENGE_REQUEST_RE = re.compile(
     r"/cdn-cgi/challenge-platform/|^https?://challenges\.cloudflare\.com/|captcha-delivery\.com/|"
     r"/_Incapsula_Resource|px-captcha", re.IGNORECASE)
 BLOCKING_STATUSES = frozenset({401, 403, 429, 503})
+#: cached page assets a normal browser fetches in bursts; not rate-limited unless the program asks
+STATIC_RESOURCE_TYPES = frozenset({"script", "stylesheet", "image", "font", "media", "manifest", "texttrack"})
 
 
 def navigation_was_challenged(nav_responses: list[tuple[int, dict[str, str]]], challenge_requests: int) -> bool:
@@ -573,12 +575,22 @@ class ScanEngine:
             args.append(f"--host-resolver-rules={self.s.host_resolver_rules}")
         return args
 
+    @staticmethod
+    async def _native_user_agent(browser: Browser) -> str:
+        probe = await browser.new_context()
+        try:
+            page = await probe.new_page()
+            return str(await page.evaluate("navigator.userAgent"))
+        finally:
+            await probe.close()
+
     async def _new_context(self, browser: Browser, spec: ContextSpec,
                            storage_state: dict[str, Any] | None = None) -> BrowserContext:
         if self._ua is None:
-            major = browser.version.split(".")[0]
-            self._ua = (f"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
-                        f"Chrome/{major}.0.0.0 Safari/537.36")
+            # The browser's own User-Agent, unmodified: a disguised UA ("Chrome/...") contradicts
+            # the client hints headless Chromium still sends, which bot defences read as a spoofed
+            # client and challenge. privscan identifies itself honestly instead.
+            self._ua = await self._native_user_agent(browser)
             if self.program and self.program.user_agent_suffix:
                 self._ua += " " + self.program.user_agent_suffix
         if storage_state is None and self.auth is not None:
@@ -602,7 +614,10 @@ class ScanEngine:
 
     async def _scoped_route(self, route: Route) -> None:
         try:
-            if self.limiter is not None:
+            if self.limiter is not None and (
+                (self.program is not None and self.program.rate_limit_static)
+                or route.request.resource_type not in STATIC_RESOURCE_TYPES
+            ):
                 await self.limiter.acquire()
             headers = {**route.request.headers, **(self.program.headers if self.program else {})}
             await route.continue_(headers=headers)

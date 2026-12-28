@@ -484,3 +484,95 @@ def test_version_strings_are_not_identifiers() -> None:
     assert not looks_like_identifier("sentry.javascript.browser/7.120.4")
     assert not looks_like_identifier("analytics-js/2.11.3-beta.1")
     assert looks_like_identifier("9f8e7d6c5b4a39281706f5e4d3c2b1a0")
+
+
+def test_bytedance_telemetry_domains_are_affiliates_of_tiktok() -> None:
+    """developers.tiktok.com: beacons to mcs-sg.tiktokv.com / mon.tiktokv.com (TikTok's own
+    telemetry domain) were labelled third-party pre-consent tracking."""
+    from privscan.models import Party
+    ident = IdentityResolver("https://developers.tiktok.com/")
+    assert ident.classify("mcs-sg.tiktokv.com") == Party.AFFILIATE
+    assert ident.classify("sf16-website.neutral.ttwstatic.com") == Party.AFFILIATE
+    assert ident.classify("firebaseinstallations.googleapis.com") == Party.THIRD
+    assert IdentityResolver("https://www.chess.com/").classify("images.chesscomfiles.com") == Party.AFFILIATE
+
+
+# --------------------------------------------------------------------------- TikTok surfaces
+
+def test_js_escaped_email_is_decoded_not_mangled() -> None:
+    from privscan.pii import find_emails
+    assert find_emails('{"html":"\\u003Cjane.reader84@inboxmail.net\\u003E"}') == ["jane.reader84@inboxmail.net"]
+
+
+def test_requester_ip_echo_is_not_overfetch() -> None:
+    """trae.ai: GetLoginGuidance returned Result.ClientIP = the visitor's own address."""
+    from privscan.detectors.response_overfetch import classify_leaf
+    assert classify_leaf("ClientIP", "197.211.59.80") is None
+    assert classify_leaf("lastLoginIp", "197.211.59.80") == "ip_address"
+
+
+def test_cache_check_ignores_revalidated_pages_and_own_contacts() -> None:
+    """pangleglobal.com: 'personal data' was the company's own pangle_global@bytedance.com and the
+    page was served with max-age=0, which a shared cache must revalidate before reuse."""
+    from privscan.detectors.base import DetectorContext
+    from privscan.detectors.header_hardening import (
+        HeaderHardeningDetector,
+        _must_revalidate,
+    )
+    from privscan.models import DocumentSnapshot, PhaseCapture, ScanCapture
+    assert _must_revalidate("max-age=0") and _must_revalidate("no-cache")
+    assert not _must_revalidate("public, max-age=600") and not _must_revalidate("max-age=0, s-maxage=300")
+
+    def run(html: str, cc: str, authenticated: bool = True) -> list[str]:
+        target = "https://www.pangle-ads.com/knowledge"
+        identity = IdentityResolver(target)
+        doc = DocumentSnapshot(phase=Phase.BASELINE, requested_url=target, url=target, status=200,
+                               headers={"cache-control": cc}, html=html)
+        cap = ScanCapture(target_url=target, first_party_sites=sorted(identity.first_party_sites),
+                          authenticated=authenticated, phases={
+            "baseline": PhaseCapture(phase=Phase.BASELINE, started_epoch_ms=0.0, documents=[doc], pages=[target])})
+        fs = HeaderHardeningDetector().run(DetectorContext.build(cap, identity, Knowledge.load()))
+        return [f.title for f in fs if "cacheable" in f.title]
+
+    assert not run("contact pangle_global@pangle-ads.com", "public, max-age=600")
+    assert not run("hi jane.reader84@inboxmail.net", "max-age=0")
+    assert run("hi jane.reader84@inboxmail.net", "public, max-age=600")
+    # tumblr.com: a gmail address inside a public post on a logged-out explore page (s-maxage=60)
+    assert not run("hi jane.reader84@inboxmail.net", "public, max-age=0, s-maxage=60", authenticated=False)
+
+
+def test_tokens_minted_per_visitor_are_own_session_but_shared_secrets_are_not() -> None:
+    """khealth.com (Wix): GET /_api/v1/access-tokens hands every visitor its own signed app
+    tokens. They differ between fresh isolated profiles, so they are the visitor's own session.
+    A secret that is identical for every visitor is still a leak."""
+    from privscan.detectors.response_overfetch import ResponseOverfetchDetector
+    from privscan.models import PhaseCapture, ScanCapture
+    url = "https://app.example-svc.com/_api/v1/access-tokens"
+    static = "sk9Q2mZx7Lp4Wv8Rt1Yb6Nc3Hd5Jf0Gk"
+
+    def run(per_visitor: bool) -> list[Finding]:
+        phases = {}
+        for i, phase in enumerate((Phase.BASELINE, Phase.GPC)):
+            minted = f"Tq{i}Xw8Ze4Rb7Nm2Lk5Hj9Pc3Vd6Fg1Sa" if per_visitor else static
+            ev = _json_event(i, url, "GET", {"apps": {"a1": {"accessToken": minted}}}).model_copy(
+                update={"id": f"{phase.value}-{i:05d}", "phase": phase})
+            phases[phase.value] = PhaseCapture(phase=phase, started_epoch_ms=float(i), network=[ev])
+        cap = ScanCapture(target_url="https://app.example-svc.com/", first_party_sites=["example-svc.com"], phases=phases)
+        return ResponseOverfetchDetector().run(DetectorContext.build(cap, IdentityResolver(cap.target_url), Knowledge.load()))
+
+    assert not run(per_visitor=True)
+    assert run(per_visitor=False), "a secret every visitor receives identically is still reported"
+
+
+def test_email_in_public_bio_is_content_not_overfetch() -> None:
+    """tiktok.com/live: webcast feed's owner.bio_description was just a creator's own address -
+    short, so the prose rule missed it, but a bio is published, user-written content."""
+    from privscan.detectors.response_overfetch import scan_json
+    from privscan.models import Confidence
+    exp = scan_json({"data": [{"owner": {"bio_description": "jane.reader84@inboxmail.net"}}]})
+    assert exp.prose
+    f = _overfetch([_json_event(1, "https://app.example-svc.com/webcast/feed/", "GET",
+                                {"data": [{"owner": {"bio_description": "jane.reader84@inboxmail.net"}}]})])
+    assert all(x.confidence.rank < Confidence.HIGH.rank for x in f), [x.confidence for x in f]
+    # a record field still counts
+    assert not scan_json({"user": {"email": "jane.reader84@inboxmail.net"}}).prose

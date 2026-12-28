@@ -30,6 +30,14 @@ def _item(doc: DocumentSnapshot, header: str, value: str | None) -> EvidenceItem
                         data={"header": header, "value": value, "status": doc.status, "phase": doc.phase.value})
 
 
+def _must_revalidate(cc: str) -> bool:
+    """'no-cache' or 'max-age=0' (without a positive s-maxage): a shared cache must go back to the
+    origin before every reuse, so it never re-serves the page on its own."""
+    if "s-maxage" in cc and not re.search(r"s-maxage\s*=\s*0\b", cc):
+        return False
+    return "no-cache" in cc or bool(re.search(r"(?<!s-)max-age\s*=\s*0\b", cc))
+
+
 class HeaderHardeningDetector(Detector):
     name = "header_hardening"
     description = "Referrer-Policy, Permissions-Policy, CSP and Cache-Control posture."
@@ -98,9 +106,15 @@ class HeaderHardeningDetector(Detector):
                                  f"Replace wildcards in {directive} with explicit origins.", f"csp:{directive}",
                                  [_item(d, "Content-Security-Policy", csp)]))
             # ---- Cache-Control on pages carrying personal data
-            if find_emails(d.html[:2_000_000]):
+            # Only a logged-in (personalized) page can leak one user's data to another through a
+            # shared cache: a logged-out page is the same for every visitor, so emails on it (public
+            # posts, published contacts) are already public. Own/sister-domain contacts never count.
+            personal = [] if not ctx.capture.authenticated else [e for e in find_emails(d.html[:2_000_000])
+                        if not ctx.identity.is_first_party_host(e.rsplit("@", 1)[-1])
+                        and not ctx.identity.is_affiliate_host(e.rsplit("@", 1)[-1])]
+            if personal:
                 cc = (h.get("cache-control") or "").lower()
-                if "no-store" not in cc and "private" not in cc:
+                if "no-store" not in cc and "private" not in cc and not _must_revalidate(cc):
                     sev = Severity.MEDIUM if ("public" in cc or "max-age" in cc or "s-maxage" in cc) else Severity.LOW
                     findings.append(self._f(d, f"Page with personal data is cacheable by shared caches ({path})", sev,
                                     f"{path} embeds personal data but is served with Cache-Control '{cc or '(absent)'}', so "

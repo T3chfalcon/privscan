@@ -151,6 +151,9 @@ class ProgramSpec(BaseModel):
     headers: dict[str, str] = Field(default_factory=dict)
     user_agent_suffix: str | None = None
     rate_limit_rps: float | None = Field(default=None, gt=0, le=100)
+    #: also throttle static assets (scripts, styles, images, fonts, media). Off by default: rate
+    #: limits protect application servers, and throttling cached assets only makes pages time out.
+    rate_limit_static: bool = False
     exclude_preset: Literal["none", "standard", "strict"] = "standard"
     exclude_categories: list[str] = Field(default_factory=list)
     include_categories: list[str] = Field(default_factory=list)
@@ -305,6 +308,7 @@ headers:
   X-Bug-Bounty: yourhandle
 user_agent_suffix: "privscan-research (HackerOne: yourhandle)"
 rate_limit_rps: 2              # max requests/second to in-scope hosts (all contexts combined)
+rate_limit_static: false       # true = also throttle static assets (scripts/styles/images/fonts)
 exclude_preset: standard       # none | standard | strict  (standard = typical "informative" classes)
 exclude_categories: []         # add categories the policy lists as out of scope
 include_categories: []         # re-enable categories the policy explicitly pays for

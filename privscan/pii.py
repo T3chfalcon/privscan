@@ -15,6 +15,7 @@ from urllib.parse import unquote
 
 from .models import Confidence
 
+JS_ESCAPE_RE = re.compile(r"\\u00([0-9a-fA-F]{2})|\\x([0-9a-fA-F]{2})")
 EMAIL_RE = re.compile(
     r"(?<![A-Za-z0-9._%+\-])([A-Za-z0-9][A-Za-z0-9._%+\-]{0,63}@(?:[A-Za-z0-9\-]{1,63}\.)+[A-Za-z]{2,24})(?![A-Za-z0-9\-])"
 )
@@ -149,6 +150,9 @@ def find_emails(text: str, personal_only: bool = True) -> list[str]:
     out: list[str] = []
     seen: set[str] = set()
     candidates = [text]
+    if "\\u00" in text or "\\x" in text:
+        # inline JSON / JS strings: "\u003Cjane@x.com" must not become "u003Cjane@x.com"
+        candidates[0] = JS_ESCAPE_RE.sub(lambda m: chr(int(m.group(1) or m.group(2), 16)), text)
     if "%40" in text or "%2540" in text:
         decoded = unquote(text)
         candidates.append(decoded)

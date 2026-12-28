@@ -58,3 +58,40 @@ entities:
     - wsj.com
     - dowjones.com
     - barrons.com
+  bytedance:
+    - bytedance.com
+    - tiktok.com
+    - tiktokv.com
+    - tiktokcdn.com
+    - tiktokw.us
+    - ttwstatic.com
+    - byteoversea.com
+    - ibytedtos.com
+    - pangleglobal.com
+    - soundon.global
+    - capcut.com
+    - trae.ai
+  chess_com:
+    - chess.com
+    - chesscomfiles.com
+  automattic:
+    - automattic.com
+    - wordpress.com
+    - wp.com
+    - gravatar.com
+    - tumblr.com
+    - akismet.com
+    - parse.ly
+    - parsely.com
+    - jetpack.com
+    - woocommerce.com
+    - wpvip.com
+    - simplenote.com
+    - simperium.com
+    - mailpoet.com
+    - wpscan.com
+    - intensedebate.com
+    - crowdsignal.com
+    - pressable.com
+    - pocketcasts.com
+    - dayoneapp.com

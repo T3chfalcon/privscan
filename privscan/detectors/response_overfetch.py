@@ -53,10 +53,13 @@ DOB_KEYS = {"dob", "dateofbirth", "birthdate", "birthday"}
 ADDRESS_KEYS = {"address", "streetaddress", "street", "addressline1", "homeaddress", "billingaddress"}
 CARD_KEYS = {"creditcard", "cardnumber", "ccnumber", "pan", "card"}
 SECRET_KEYS = {"apikey", "secret", "secretkey", "accesstoken", "refreshtoken", "privatekey", "clientsecret", "sessiontoken"}
-IP_KEYS = {"ip", "ipaddress", "lastloginip", "signupip", "remoteip", "clientip"}
+IP_KEYS = {"ip", "ipaddress", "lastloginip", "signupip"}
+#: the requester's own address echoed back (geo / login-guidance endpoints): not someone else's data
+SELF_IP_KEYS = {"clientip", "remoteip", "requestip", "requesterip", "yourip", "myip", "visitorip", "remoteaddr"}
 CRITICAL_KINDS = {"credential", "ssn", "card", "secret"}
 #: Token-issuing endpoints: a credential in *their* response is the requester's own session.
-TOKEN_ISSUER_RE = re.compile(r"/(?:auth|oauth2?|sessions?|token|tokens|login|signin|sign-in|refresh|sso)(?:[/?._-]|$)", re.I)
+TOKEN_ISSUER_RE = re.compile(
+    r"[/_-](?:auth|oauth2?|sessions?|token|tokens|login|signin|sign-in|refresh|sso)(?:[/?._-]|$)", re.I)
 OWN_SESSION_KINDS = {"secret"}
 DOB_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$|^\d{2}/\d{2}/\d{4}$")
 
@@ -100,6 +103,8 @@ def classify_leaf(key: str, value: Any) -> str | None:
         return "card" if luhn_ok(v) else None
     if ck in SECRET_KEYS:
         return "secret" if len(v) >= 20 and shannon_entropy(v) >= 3.5 else None
+    if ck in SELF_IP_KEYS:
+        return None
     if ck in IP_KEYS:
         try:
             ip = ipaddress.ip_address(v)
@@ -107,6 +112,30 @@ def classify_leaf(key: str, value: Any) -> str | None:
         except ValueError:
             return None
     return None
+
+
+def _per_visitor_values(ctx: DetectorContext, ev: NetworkEvent, paths: set[str]) -> dict[str, set[str]]:
+    """Values the *same* endpoint returned at the same JSON paths to the other isolated browser
+    profiles. A leaked secret (API key, service credential) is identical for every visitor; a token
+    that differs between fresh profiles was minted for each visitor - their own session."""
+    from ..analysis import ISOLATION_GROUPS
+    group = ISOLATION_GROUPS.get(ev.phase)
+    target = urlsplit(ev.url)
+    out: dict[str, set[str]] = {}
+    for other in ctx.events():
+        if ISOLATION_GROUPS.get(other.phase) == group or not other.response_body or other.method != ev.method:
+            continue
+        o = urlsplit(other.url)
+        if (o.hostname, o.path) != (target.hostname, target.path):
+            continue
+        try:
+            obj = json.loads(other.response_body)
+        except ValueError:
+            continue
+        for path, _key, value in iter_json_leaves(obj):
+            if path in paths and value is not None:
+                out.setdefault(path, set()).add(str(value))
+    return out
 
 
 def scan_json(obj: Any) -> Exposure:
@@ -120,9 +149,21 @@ def scan_json(obj: Any) -> Exposure:
             found = find_emails(value)
             for e in found:
                 exp.hits.append(("email", path, e))
-            if found and is_prose(value):
+            if found and (is_prose(value) or is_user_text_key(key)):
                 exp.prose = True
     return exp
+
+
+#: free-text fields people write and publish themselves (a creator's bio, a caption): an address
+#: typed there is published content, however short the field
+USER_TEXT_KEYS = {"bio", "about", "desc", "description", "signature", "caption", "text", "content",
+                  "comment", "summary", "headline", "tagline", "status"}
+USER_TEXT_SUFFIXES = ("bio", "description", "caption", "signature")
+
+
+def is_user_text_key(key: str) -> bool:
+    ck = compact_key(key)
+    return ck in USER_TEXT_KEYS or ck.endswith(USER_TEXT_SUFFIXES)
 
 
 def is_prose(value: str) -> bool:
@@ -240,7 +281,9 @@ class ResponseOverfetchDetector(Detector):
                     return True
             return False
 
-        keep = [h for h in exp.hits if h[0] not in OWN_SESSION_KINDS or not (issuer or reused(h[2]))]
+        minted = _per_visitor_values(ctx, ev, {path for k, path, _ in secrets})
+        keep = [h for h in exp.hits
+                if h[0] not in OWN_SESSION_KINDS or not (issuer or reused(h[2]) or minted.get(h[1], set()) - {h[2]})]
         return Exposure(hits=keep, keyed=exp.keyed and bool(keep), prose=exp.prose)
 
     def _finding(self, phase: Phase, page_url: str, source: str, exp: Exposure, url: str,

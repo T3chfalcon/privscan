@@ -191,13 +191,36 @@ def test_scoped_headers_ua_and_rate_limit(server: FixtureServer, tmp_path: Path)
     assert inscope and all(h.get("x-bug-bounty") == "tester42" for h in inscope)
     assert all("HackerOne: tester42" in h.get("user-agent", "") for h in inscope)
     assert third and all("x-bug-bounty" not in h for h in third), "handle must never be sent to third parties"
-    hits = [(t, p) for t, host, p in server.hit_times[mark_t:] if host == CLEAN]
+    # static assets are not throttled by default; dynamic requests (document, API calls) are
+    hits = [(t, p) for t, host, p in server.hit_times[mark_t:] if host == CLEAN and not p.startswith("/static/")]
+    _assert_rate(hits, 4)
+
+
+def _assert_rate(hits: list[tuple[float, str]], rps: float) -> None:
     assert len(hits) >= 3
     gaps = [(round(b[0] - a[0], 3), b[1]) for a, b in zip(hits, hits[1:], strict=False)]
-    # The bucket grants every 0.25 s; server-side arrival adds delivery jitter, so check that no
-    # gap is far below the interval and that the average rate stays within 4 req/s.
-    assert all(g >= 0.15 for g, _ in gaps), f"burst above the rate limit: {gaps}"
-    assert (hits[-1][0] - hits[0][0]) / (len(hits) - 1) >= 0.22, f"average rate exceeds 4 req/s: {gaps}"
+    # The bucket grants every 1/rps s; server-side arrival adds delivery jitter, so check that no
+    # gap is far below the interval and that the average rate stays within the limit.
+    assert all(g >= 0.6 / rps for g, _ in gaps), f"burst above the rate limit: {gaps}"
+    assert (hits[-1][0] - hits[0][0]) / (len(hits) - 1) >= 0.88 / rps, f"average rate exceeds {rps} req/s: {gaps}"
+
+
+def test_static_assets_bypass_rate_limit_unless_program_asks(server: FixtureServer, tmp_path: Path) -> None:
+    """chess.com / developers.tiktok.com regression: throttling every in-scope request (including
+    ~100 cached CDN assets) made each page load time out, so the scan saw partial pages."""
+    prog = write_program(tmp_path, scope={"in": [CLEAN], "out": []}, headers={}, rate_limit_rps=1)
+    mark = len(server.hit_times)
+    run_engine(settings_for(server.url(CLEAN), program_path=str(prog), idle_wait_ms=300), [BASELINE])
+    hits = [(t, p) for t, host, p in server.hit_times[mark:] if host == CLEAN]
+    doc_t = next(t for t, p in hits if p == "/")
+    static = [t for t, p in hits if p.startswith("/static/")]
+    assert len(static) >= 2 and max(static) - doc_t < 0.6, "static assets must not wait on a 1 req/s bucket"
+
+    strict = write_program(tmp_path, scope={"in": [CLEAN], "out": []}, headers={}, rate_limit_rps=4,
+                           rate_limit_static=True)
+    mark = len(server.hit_times)
+    run_engine(settings_for(server.url(CLEAN), program_path=str(strict), idle_wait_ms=300), [BASELINE])
+    _assert_rate([(t, p) for t, host, p in server.hit_times[mark:] if host == CLEAN], 4)
 
 
 def test_crawl_never_leaves_program_scope(server: FixtureServer, tmp_path: Path) -> None:
@@ -316,3 +339,17 @@ def test_ambiguous_scope_pattern_rejected() -> None:
     spec = ProgramSpec(name="x", scope={"in": ["*.example.com"], "out": ["*/*appointment*"]})
     assert not spec.in_scope("https://app.example.com/appointments/new")
     assert spec.in_scope("https://app.example.com/signup")
+
+
+def test_user_agent_is_the_browsers_own(server: FixtureServer, tmp_path: Path) -> None:
+    """tumblr.com regression: a disguised 'Chrome/x' UA contradicted headless Chromium's client
+    hints and drew a 'Checking your browser...' challenge that the honest browser never got."""
+    prog = write_program(tmp_path, scope={"in": [CLEAN], "out": []}, headers={},
+                         user_agent_suffix="privscan-research (HackerOne: tester42)", rate_limit_rps=None)
+    mark = len(server.headers_log)
+    settings = settings_for(server.url(CLEAN), program_path=str(prog), idle_wait_ms=300)
+    run_engine(settings, [BASELINE])
+    uas = {h.get("user-agent", "") for host, _, h in server.headers_log[mark:] if host == CLEAN}
+    assert uas and all(ua.endswith(" privscan-research (HackerOne: tester42)") for ua in uas)
+    if settings.headless:
+        assert all("HeadlessChrome/" in ua for ua in uas), uas
